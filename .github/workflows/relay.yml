@@ -9,7 +9,9 @@ on:
 
 concurrency:
   group: chanx-relay
-  cancel-in-progress: false
+  # A fresh deploy (push/dispatch/schedule) must replace the running tunnel:
+  # the old job would otherwise hold the group for its full 6h lifetime.
+  cancel-in-progress: true
 
 jobs:
   relay:
