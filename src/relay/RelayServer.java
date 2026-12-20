@@ -183,6 +183,9 @@ public final class RelayServer {
                 room.seq = room.seq + 1L;
                 room.touched = System.currentTimeMillis();
                 seq = room.seq;
+            }
+            // notifyAll() must hold room.signal's monitor, not LOCK.
+            synchronized (room.signal) {
                 room.signal.notifyAll();
             }
             if (GH) {
