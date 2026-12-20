@@ -93,10 +93,34 @@ public final class RelayServer {
     private static final class Health implements HttpHandler {
         public void handle(HttpExchange ex) throws IOException {
             int rooms;
+            int livePub = 0;
+            StringBuilder codes = new StringBuilder("[");
+            long now = System.currentTimeMillis();
             synchronized (LOCK) {
                 rooms = ROOMS.size();
+                java.util.Iterator<java.util.Map.Entry<String, Room>> it =
+                        ROOMS.entrySet().iterator();
+                boolean first = true;
+                while (it.hasNext()) {
+                    java.util.Map.Entry<String, Room> e = it.next();
+                    Room rr = e.getValue();
+                    boolean fresh = rr.pubMs > 0L && (now - rr.pubMs) <= PUB_FRESH_MS;
+                    int vw = rr.viewers;
+                    if (fresh) livePub++;
+                    if (!first) codes.append(',');
+                    first = false;
+                    codes.append("{\"c\":\"").append(e.getKey())
+                         .append("\",\"publisher\":").append(fresh)
+                         .append(",\"viewers\":").append(vw)
+                         .append(",\"seq\":").append(rr.seq)
+                         .append("}");
+                }
             }
-            send(ex, 200, "{\"ok\":true,\"rooms\":" + rooms + ",\"github\":" + GH
+            codes.append("]");
+            send(ex, 200, "{\"ok\":true,\"rooms\":" + rooms
+                    + ",\"publishers\":" + livePub
+                    + ",\"codes\":" + codes
+                    + ",\"github\":" + GH
                     + ",\"uptimeMs\":" + (System.currentTimeMillis() - START_MS)
                     + ",\"lastError\":\"" + esc(lastError) + "\",\"trace\":\"" + esc(lastTrace) + "\"}");
         }
@@ -114,15 +138,21 @@ public final class RelayServer {
                 send(ex, 400, "{\"error\":\"bad_code\"}");
                 return;
             }
-            Room room = room(code, true);
+            Room room = room(code, false);
             boolean has;
             long seq;
+            int viewers;
             synchronized (LOCK) {
-                has = room.frame != null;
-                seq = room.seq;
+                has = room != null && room.frame != null;
+                seq = room == null ? 0L : room.seq;
+                viewers = room == null ? 0 : room.viewers;
+            }
+            if (!pubFresh(room)) {
+                send(ex, 404, "{\"ok\":false,\"error\":\"no_publisher\",\"code\":\"" + code + "\"}");
+                return;
             }
             send(ex, 200, "{\"ok\":true,\"code\":\"" + code + "\",\"hasFrame\":" + has
-                    + ",\"seq\":" + seq + "}");
+                    + ",\"seq\":" + seq + ",\"publisher\":true,\"viewers\":" + viewers + "}");
         }
     }
 
@@ -182,6 +212,7 @@ public final class RelayServer {
                 room.frame = body;
                 room.seq = room.seq + 1L;
                 room.touched = System.currentTimeMillis();
+                room.pubMs = System.currentTimeMillis();
                 seq = room.seq;
             }
             // notifyAll() must hold room.signal's monitor, not LOCK.
@@ -223,12 +254,14 @@ public final class RelayServer {
 
             Room room = room(code, false);
             if (room == null) {
-                send(ex, 200, "{\"seq\":" + since + ",\"frame\":null}");
+                send(ex, 200, "{\"seq\":" + since + ",\"viewers\":0,\"frame\":null}");
                 return;
             }
             long deadline = System.currentTimeMillis() + wait;
             String frame = null;
             long seq;
+            synchronized (LOCK) { room.viewers = room.viewers + 1; }
+            try {
             // Wait on room.signal, holding THAT monitor (wait() throws
             // IllegalMonitorStateException otherwise).
             synchronized (room.signal) {
@@ -253,10 +286,15 @@ public final class RelayServer {
                     }
                 }
             }
+            } finally {
+                synchronized (LOCK) { if (room.viewers > 0) room.viewers = room.viewers - 1; }
+            }
+            int waiting;
+            synchronized (LOCK) { waiting = room.viewers; }
             if (frame == null) {
-                send(ex, 200, "{\"seq\":" + seq + ",\"frame\":null}");
+                send(ex, 200, "{\"seq\":" + seq + ",\"viewers\":" + waiting + ",\"frame\":null}");
             } else {
-                send(ex, 200, "{\"seq\":" + seq + ",\"frame\":" + frame + "}");
+                send(ex, 200, "{\"seq\":" + seq + ",\"viewers\":" + waiting + ",\"frame\":" + frame + "}");
             }
         }
     }
