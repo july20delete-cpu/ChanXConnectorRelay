@@ -97,7 +97,8 @@ public final class RelayServer {
                 rooms = ROOMS.size();
             }
             send(ex, 200, "{\"ok\":true,\"rooms\":" + rooms + ",\"github\":" + GH
-                    + ",\"uptimeMs\":" + (System.currentTimeMillis() - START_MS) + "}");
+                    + ",\"uptimeMs\":" + (System.currentTimeMillis() - START_MS)
+                    + ",\"lastError\":\"" + esc(lastError) + "\"}");
         }
     }
 
@@ -125,8 +126,25 @@ public final class RelayServer {
         }
     }
 
+    private static volatile String lastError = "";
+
     private static final class Frame implements HttpHandler {
         public void handle(HttpExchange ex) throws IOException {
+            try {
+                handleFrame(ex);
+            } catch (Throwable t) {
+                lastError = t.toString();
+                System.out.println("frame handler error: " + t);
+                t.printStackTrace();
+                try {
+                    send(ex, 500, "{\"error\":\"server\",\"detail\":\"" + esc(String.valueOf(t.getMessage())) + "\"}");
+                } catch (Throwable ignored) {
+                }
+                ex.close();
+            }
+        }
+
+        private void handleFrame(HttpExchange ex) throws IOException {
             String code = normCode(param(ex, "c"));
             if (code == null) {
                 send(ex, 400, "{\"error\":\"bad_code\"}");
@@ -140,6 +158,11 @@ public final class RelayServer {
             } else {
                 send(ex, 405, "{\"error\":\"method\"}");
             }
+        }
+
+        private static String esc(String s) {
+            if (s == null) return "";
+            return s.replace("\\", "\\\\").replace("\"", "\\\"");
         }
 
         private void put(HttpExchange ex, String code) throws IOException {
