@@ -1,0 +1,135 @@
+name: ChanXConnector relay
+
+on:
+  workflow_dispatch:
+  schedule:
+    # GitHub stops every job at 6h. Restart just before that and publish a
+    # fresh public URL. Delete the schedule line to run only on demand.
+    - cron: "5 */5 * * *"
+
+concurrency:
+  group: chanx-relay
+  cancel-in-progress: false
+
+jobs:
+  relay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Compile relay
+        run: |
+          javac -encoding UTF-8 -d build \
+            relay/src/relay/RelayServer.java \
+            relay/src/relay/GhFrameStore.java
+
+      - name: Install cloudflared
+        run: |
+          curl -fsSL https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 \
+            -o /usr/local/bin/cloudflared
+          chmod +x /usr/local/bin/cloudflared
+
+      - name: Start relay and tunnel
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          java -cp build relay.RelayServer 8080 > relay.log 2>&1 &
+          for i in $(seq 1 40); do
+            if curl -fsS http://127.0.0.1:8080/health >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:8080/health || { tail -30 relay.log; exit 1; }
+
+          # trycloudflare.com requires no account and gives a public https URL
+          cloudflared tunnel --url http://127.0.0.1:8080 --no-autoupdate > tunnel.log 2>&1 &
+          URL=""
+          for i in $(seq 1 40); do
+            URL=$(grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' tunnel.log | head -1 || true)
+            if [ -n "$URL" ]; then break; fi
+            sleep 1
+          done
+          if [ -z "$URL" ]; then
+            echo "Tunnel did not come up"; tail -30 tunnel.log; exit 1
+          fi
+          echo "PUBLIC_URL=$URL" >> "$GITHUB_ENV"
+          echo "Relay is public at $URL"
+
+      - name: Publish relay URL to release asset
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          import json, os, urllib.request, urllib.error
+
+          token = os.environ["GITHUB_TOKEN"]
+          repo = os.environ["GH_REPO"]
+          url = os.environ["PUBLIC_URL"]
+
+          base = "https://api.github.com/repos/" + repo
+          headers = {
+              "Authorization": "Bearer " + token,
+              "Accept": "application/vnd.github+json",
+              "User-Agent": "chanxconnector-relay",
+          }
+
+          def api(method, path, body=None):
+              data = None if body is None else json.dumps(body).encode()
+              req = urllib.request.Request(base + path, data=data, headers=headers, method=method)
+              if data is not None:
+                  req.add_header("Content-Type", "application/json")
+              try:
+                  r = urllib.request.urlopen(req, timeout=20)
+                  raw = r.read()
+                  return r.status, (json.loads(raw) if raw else {})
+              except urllib.error.HTTPError as e:
+                  raw = e.read()
+                  return e.code, (json.loads(raw) if raw else {})
+
+          st, rel = api("GET", "/releases/tags/cx-relay")
+          if st != 200:
+              st, rel = api("POST", "/releases", {
+                  "tag_name": "cx-relay",
+                  "name": "cx-relay",
+                  "prerelease": True,
+              })
+          rid = rel.get("id")
+          if not rid:
+              raise SystemExit("cannot create cx-relay release: %r" % (rel,))
+
+          st, assets = api("GET", "/releases/%d/assets" % rid)
+          for a in (assets if isinstance(assets, list) else []):
+              if a.get("name") == "url.txt":
+                  api("DELETE", "/releases/assets/%d" % a["id"])
+
+          up = "https://uploads.github.com/repos/%s/releases/%d/assets?name=url.txt" % (repo, rid)
+          req = urllib.request.Request(up, data=url.encode("UTF-8"), method="POST")
+          req.add_header("Authorization", "Bearer " + token)
+          req.add_header("Content-Type", "text/plain")
+          req.add_header("User-Agent", "chanxconnector-relay")
+          r = urllib.request.urlopen(req, timeout=20)
+          print("published url.txt ->", url, "status", r.status)
+          PY
+
+      - name: Keep relay alive
+        run: |
+          # The tunnel and relay die with this job; hold it open for the full
+          # lifetime and surface logs if anything crashed.
+          for i in $(seq 1 65); do
+            sleep 300
+            if ! curl -fsS http://127.0.0.1:8080/health >/dev/null 2>&1; then
+              echo "relay health failed at minute $((i*5)) — logs:"
+              tail -n 40 relay.log || true
+              exit 1
+            fi
+          done
+          tail -n 20 relay.log || true
