@@ -126,6 +126,10 @@ public final class RelayServer {
         }
     }
 
+    static String esc(String s) {
+        if (s == null) return "";
+        return s.replace("\\", "\\\\").replace("\"", "\\\"");
+    }
     private static volatile String lastError = "";
 
     private static final class Frame implements HttpHandler {
@@ -160,10 +164,6 @@ public final class RelayServer {
             }
         }
 
-        private static String esc(String s) {
-            if (s == null) return "";
-            return s.replace("\\", "\\\\").replace("\"", "\\\"");
-        }
 
         private void put(HttpExchange ex, String code) throws IOException {
             String body = readBody(ex);
