@@ -182,7 +182,7 @@ public final class RelayServer {
             }
             if (GH) {
                 boolean due;
-                synchronized (LOCK) {
+                synchronized (room.signal) {
                     long now = System.currentTimeMillis();
                     due = room.lastPersistMs == 0L || now - room.lastPersistMs >= PERSIST_EVERY_MS;
                     if (due) room.lastPersistMs = now;
