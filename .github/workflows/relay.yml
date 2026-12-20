@@ -28,8 +28,8 @@ jobs:
       - name: Compile relay
         run: |
           javac -encoding UTF-8 -d build \
-            relay/src/relay/RelayServer.java \
-            relay/src/relay/GhFrameStore.java
+            src/relay/RelayServer.java \
+            src/relay/GhFrameStore.java
 
       - name: Install cloudflared
         run: |
