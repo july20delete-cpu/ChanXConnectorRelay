@@ -48,7 +48,16 @@ public final class RelayServer {
         volatile long seq;
         volatile long touched;
         long lastPersistMs;
+        volatile long pubMs;        // last PUT/POST from the publisher
+        volatile int viewers;       // long-pollers currently waiting
         final Object signal = new Object();
+    }
+    // A code is only valid while a publisher keeps pushing frames for it, so
+    // a viewer that types a wrong code gets a refusal instead of a room.
+    private static final long PUB_FRESH_MS = 30000L;
+    private static boolean pubFresh(Room r) {
+        return r != null && r.pubMs > 0L
+                && (System.currentTimeMillis() - r.pubMs) <= PUB_FRESH_MS;
     }
 
     public static void main(String[] args) throws Exception {
