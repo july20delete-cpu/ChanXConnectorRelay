@@ -229,7 +229,9 @@ public final class RelayServer {
             long deadline = System.currentTimeMillis() + wait;
             String frame = null;
             long seq;
-            synchronized (LOCK) {
+            // Wait on room.signal, holding THAT monitor (wait() throws
+            // IllegalMonitorStateException otherwise).
+            synchronized (room.signal) {
                 while (true) {
                     room.touched = System.currentTimeMillis();
                     if (room.seq > since && room.frame != null) {
