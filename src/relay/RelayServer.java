@@ -98,7 +98,7 @@ public final class RelayServer {
             }
             send(ex, 200, "{\"ok\":true,\"rooms\":" + rooms + ",\"github\":" + GH
                     + ",\"uptimeMs\":" + (System.currentTimeMillis() - START_MS)
-                    + ",\"lastError\":\"" + esc(lastError) + "\"}");
+                    + ",\"lastError\":\"" + esc(lastError) + "\",\"trace\":\"" + esc(lastTrace) + "\"}");
         }
     }
 
@@ -131,6 +131,7 @@ public final class RelayServer {
         return s.replace("\\", "\\\\").replace("\"", "\\\"");
     }
     private static volatile String lastError = "";
+    private static volatile String lastTrace = "";
 
     private static final class Frame implements HttpHandler {
         public void handle(HttpExchange ex) throws IOException {
@@ -140,6 +141,10 @@ public final class RelayServer {
                 lastError = t.toString();
                 System.out.println("frame handler error: " + t);
                 t.printStackTrace();
+                java.io.StringWriter sw = new java.io.StringWriter();
+                t.printStackTrace(new java.io.PrintWriter(sw));
+                String st = sw.toString();
+                lastTrace = st.length() > 1500 ? st.substring(0, 1500) : st;
                 try {
                     send(ex, 500, "{\"error\":\"server\",\"detail\":\"" + esc(String.valueOf(t.getMessage())) + "\"}");
                 } catch (Throwable ignored) {
